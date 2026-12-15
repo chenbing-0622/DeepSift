@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>DeepSift Agent 执行流程图</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        background: #f8fafc;
+      }
+
+      body {
+        width: 1600px;
+        min-height: 100vh;
+        padding: 28px;
+        box-sizing: border-box;
+      }
+
+      #diagram {
+        width: max-content;
+        margin: 0 auto;
+        padding: 28px;
+        border: 1px solid #e2e8f0;
+        background: white;
+        box-shadow: 0 12px 36px rgb(15 23 42 / 8%);
+      }
+
+      #diagram svg {
+        display: block;
+        width: 1400px !important;
+        max-width: 1400px !important;
+        height: auto;
+      }
+    </style>
+  </head>
+  <body>
+    <main id="diagram">正在渲染流程图……</main>
+    <script type="module">
+      import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+
+      mermaid.initialize({
+        startOnLoad: false,
+        theme: "base",
+        securityLevel: "strict",
+        flowchart: {
+          curve: "basis",
+          htmlLabels: true,
+          nodeSpacing: 44,
+          rankSpacing: 54,
+        },
+      });
+
+      const diagram = document.querySelector("#diagram");
+      const source = await fetch("./deep-research-agent-flowchart.mmd").then(
+        (response) => response.text(),
+      );
+      const { svg } = await mermaid.render("deep-research-agent-flow", source);
+      diagram.innerHTML = svg;
+      document.documentElement.dataset.rendered = "true";
+    </script>
+  </body>
+</html>

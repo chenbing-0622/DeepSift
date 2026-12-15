@@ -1,0 +1,40 @@
+---
+title: DeepSift Agent 执行流程
+---
+flowchart LR
+    subgraph Planning[理解与规划]
+        direction TB
+        Goal([接收研究目标])
+        Plan["明确研究方向<br/>拆分关键问题<br/><small>LLM · ChatOpenAI → DeepSeek<br/>Python：DeepResearchAgent._plan()</small>"]
+        Goal --> Plan
+    end
+
+    subgraph Research[研究与分析]
+        direction TB
+        Search["搜集相关信息<br/><small>联网搜索 · ddgs.DDGS<br/>Python：WebResearchService.search()</small>"]
+        Read["阅读并筛选来源<br/><small>联网读取 · httpx<br/>正文解析 · BeautifulSoup</small>"]
+        Synthesize["综合分析证据<br/>识别共识、冲突与缺口<br/><small>LLM · ChatOpenAI → DeepSeek<br/>Python：_synthesize_evidence()</small>"]
+        Search --> Read --> Synthesize
+    end
+
+    subgraph Output[结论与输出]
+        direction TB
+        Conclusion["形成研究结论<br/>组织引用依据<br/><small>LLM · ChatOpenAI → DeepSeek<br/>Python：_write_report()</small>"]
+        Report["生成 Markdown 研究报告<br/><small>LLM 返回报告内容<br/>ResearchStore 保存结果</small>"]
+        Done([完成研究任务])
+        Conclusion --> Report --> Done
+    end
+
+    Planning --> Research --> Output
+
+    classDef endpoint fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#14532d;
+    classDef reasoning fill:#fef3c7,stroke:#d97706,stroke-width:2px,color:#78350f;
+    classDef research fill:#eef2ff,stroke:#6366f1,stroke-width:2px,color:#312e81;
+
+    class Goal,Done endpoint;
+    class Plan,Synthesize,Conclusion,Report reasoning;
+    class Search,Read research;
+
+    style Planning fill:#f8fafc,stroke:#cbd5e1,stroke-width:1.5px
+    style Research fill:#f8fafc,stroke:#cbd5e1,stroke-width:1.5px
+    style Output fill:#f8fafc,stroke:#cbd5e1,stroke-width:1.5px
