@@ -70,6 +70,13 @@ class DeepResearchAgent:
                 f"准备执行 {len(search_queries)} 组检索。",
             )
             sources = await self.web.search(search_queries)
+            if not sources and search_queries and search_queries[0] != query:
+                await self.store.add_event(
+                    task_id,
+                    "首次检索未命中，正在放宽查询重试",
+                    "使用原始研究问题直接检索。",
+                )
+                sources = await self.web.search([query])
             await self.store.update(task_id, sources=sources, progress=43)
             await self.store.add_event(
                 task_id,
@@ -78,7 +85,9 @@ class DeepResearchAgent:
             )
 
             if not sources:
-                raise RuntimeError("没有检索到可用来源，请稍后重试或调整问题。")
+                raise RuntimeError(
+                    "网络检索暂时不可用（DuckDuckGo 无返回或超时），请稍后重试或更换问题。"
+                )
 
             await self.store.update(
                 task_id,

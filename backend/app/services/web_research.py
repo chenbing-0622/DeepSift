@@ -1,5 +1,7 @@
 import asyncio
+import logging
 import re
+import time
 from urllib.parse import urlparse
 
 import httpx
@@ -10,23 +12,37 @@ from app.config import Settings
 from app.schemas import SourceItem
 
 
+logger = logging.getLogger(__name__)
+
+
 class WebResearchService:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
 
     async def search(self, queries: list[str]) -> list[SourceItem]:
+        semaphore = asyncio.Semaphore(2)
+
+        async def guarded(query: str) -> list[dict[str, str]]:
+            async with semaphore:
+                return await asyncio.to_thread(self._search_sync, query)
+
         batches = await asyncio.gather(
-            *(asyncio.to_thread(self._search_sync, query) for query in queries),
+            *(guarded(query) for query in queries),
             return_exceptions=True,
         )
 
         unique: dict[str, SourceItem] = {}
-        for batch in batches:
-            if isinstance(batch, Exception):
+        failures: list[str] = []
+        for query, batch in zip(queries, batches, strict=True):
+            if isinstance(batch, BaseException):
+                failures.append(f"{query[:24]} → {type(batch).__name__}")
+                logger.warning("ddgs search failed for %r: %s", query, batch)
                 continue
-            for result in batch:
-                url = result.get("href") or result.get("url")
-                if not url or url in unique:
+            for result in batch or []:
+                url = (result.get("href") or result.get("url") or "").strip()
+                if not url.startswith(("http://", "https://")):
+                    continue
+                if url in unique:
                     continue
                 title = result.get("title") or url
                 snippet = result.get("body") or result.get("snippet") or ""
@@ -44,15 +60,29 @@ class WebResearchService:
             if len(unique) >= self.settings.max_sources:
                 break
 
+        if not unique and failures:
+            logger.error("all ddgs queries failed: %s", "; ".join(failures))
         return list(unique.values())
 
     def _search_sync(self, query: str) -> list[dict[str, str]]:
-        return list(
-            DDGS().text(
-                query,
-                max_results=self.settings.search_max_results,
-            )
-        )
+        last_error: Exception | None = None
+        for attempt in range(3):
+            try:
+                results = list(
+                    DDGS().text(
+                        query,
+                        max_results=self.settings.search_max_results,
+                    )
+                )
+            except Exception as exc:
+                last_error = exc
+                results = []
+            if results:
+                return results
+            time.sleep(0.6 * (attempt + 1))
+        if last_error is not None:
+            raise last_error
+        return []
 
     async def read_sources(
         self,
@@ -115,4 +145,3 @@ class WebResearchService:
         if "docs." in domain or "developer." in domain:
             return "官方文档"
         return "网页来源"
-
