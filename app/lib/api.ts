@@ -21,18 +21,18 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export async function createResearch(
   query: string,
   depth: ResearchDepth,
-): Promise<{ task_id: string }> {
+): Promise<ResearchTask> {
   return request("/api/research", {
     method: "POST",
     body: JSON.stringify({ query, depth }),
   });
 }
 
-export async function getResearch(taskId: string): Promise<ResearchTask> {
-  return request(`/api/research/${taskId}`, { cache: "no-store" });
+/** 无状态分步推进：随请求回传当前任务快照，返回推进一个阶段后的新快照。 */
+export async function advanceResearch(task: ResearchTask): Promise<ResearchTask> {
+  return request("/api/research/step", {
+    method: "POST",
+    body: JSON.stringify({ task }),
+    cache: "no-store",
+  });
 }
-
-export async function listResearch(): Promise<ResearchTask[]> {
-  return request("/api/research", { cache: "no-store" });
-}
-

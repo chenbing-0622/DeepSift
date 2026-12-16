@@ -1,6 +1,5 @@
-import type { ResearchDepth, SourceItem } from "@/types/research";
+import type { ResearchDepth, ResearchTask, ResearchStage, SourceItem } from "@/types/research";
 import { askDeepSeek } from "./deepseek";
-import { addEvent, updateTask } from "./store";
 import { readSources, searchWeb } from "./web-research";
 
 const depthLimits: Record<ResearchDepth, number> = {
@@ -9,48 +8,108 @@ const depthLimits: Record<ResearchDepth, number> = {
   deep: 7,
 };
 
-export async function runResearch(
-  taskId: string,
-  query: string,
-  depth: ResearchDepth,
-) {
+const stageFlow: ResearchStage[] = ["planning", "searching", "reading", "verifying", "writing"];
+
+/**
+ * 无状态分步执行器：每次调用只推进一个研究阶段并返回新的任务快照。
+ * 任务状态由客户端持有并随下一次请求回传，适配 EdgeOne Pages 等
+ * Serverless 运行时（无后台任务、函数执行时长受限）。
+ */
+export async function runNextStage(input: ResearchTask): Promise<ResearchTask> {
+  const task: ResearchTask = { ...input };
+  if (task.status === "completed" || task.status === "failed") return task;
+
+  task.status = "running";
+  task.error = null;
   try {
-    updateTask(taskId, { status: "running", stage: "planning", progress: 6 });
-    addEvent(taskId, "正在拆分研究问题", "识别研究范围、关键概念和信息缺口。");
-
-    const { plan, queries } = await planResearch(query, depth);
-    updateTask(taskId, { plan, progress: 18 });
-    addEvent(taskId, `拆分为 ${plan.length} 个子问题`, plan.slice(0, 3).join("；"));
-
-    updateTask(taskId, { stage: "searching", progress: 26 });
-    addEvent(taskId, "正在检索公开资料", `准备执行 ${queries.length} 组检索。`);
-    const sources = await searchWeb(queries);
-    updateTask(taskId, { sources, progress: 43 });
-    addEvent(taskId, `检索到 ${sources.length} 个相关来源`, "正在去重并读取正文。");
-    if (!sources.length) throw new Error("没有检索到可用来源，请稍后重试或调整问题。");
-
-    updateTask(taskId, { stage: "reading", progress: 52 });
-    const readable = await readSources(sources);
-    updateTask(taskId, { sources, progress: 67 });
-    addEvent(taskId, `已阅读 ${readable.length} 个来源`, "正在提取关键证据与相互印证的信息。");
-
-    updateTask(taskId, { stage: "verifying", progress: 74 });
-    const evidence = await synthesizeEvidence(query, plan, readable);
-    addEvent(taskId, "正在交叉验证关键结论", "区分事实、来源观点与综合判断。");
-
-    updateTask(taskId, { stage: "writing", progress: 86 });
-    const report = await writeReport(query, plan, evidence, sources);
-    addEvent(taskId, "研究报告已生成", "已整理核心发现、限制与引用来源。");
-    updateTask(taskId, { status: "completed", progress: 100, report });
+    switch (task.stage) {
+      case "planning": {
+        logEvent(task, "正在拆分研究问题", "识别研究范围、关键概念和信息缺口。");
+        task.progress = 6;
+        const { plan, queries } = await planResearch(task.query, task.depth);
+        task.plan = plan;
+        task.queries = queries;
+        task.progress = 18;
+        logEvent(task, `拆分为 ${plan.length} 个子问题`, plan.slice(0, 3).join("；"));
+        advanceStage(task);
+        break;
+      }
+      case "searching": {
+        task.progress = 26;
+        const queries = task.queries.length ? task.queries : [task.query];
+        logEvent(task, "正在检索公开资料", `准备执行 ${queries.length} 组检索。`);
+        const sources = await searchWeb(queries);
+        if (!sources.length) {
+          throw new Error("没有检索到可用来源，请稍后重试或调整问题。");
+        }
+        task.sources = sources;
+        task.progress = 43;
+        logEvent(task, `检索到 ${sources.length} 个相关来源`, "正在去重并读取正文。");
+        advanceStage(task);
+        break;
+      }
+      case "reading": {
+        task.progress = 52;
+        const readable = await readSources(task.sources);
+        for (const { source, content } of readable) source.content = content;
+        task.progress = 67;
+        logEvent(task, `已阅读 ${readable.length} 个来源`, "正在提取关键证据与相互印证的信息。");
+        advanceStage(task);
+        break;
+      }
+      case "verifying": {
+        task.progress = 74;
+        const readable = task.sources
+          .filter((source): source is SourceItem & { content: string } => Boolean(source.content))
+          .map((source) => ({ source, content: source.content }));
+        if (!readable.length) throw new Error("来源正文读取失败，无法进行证据分析。");
+        logEvent(task, "正在交叉验证关键结论", "区分事实、来源观点与综合判断。");
+        task.evidence = await synthesizeEvidence(task.query, task.plan, readable);
+        advanceStage(task);
+        break;
+      }
+      case "writing": {
+        task.progress = 86;
+        task.report = await writeReport(
+          task.query,
+          task.plan,
+          task.evidence ?? "",
+          task.sources,
+        );
+        // 报告已生成，释放大段正文，减小后续往返与本地存储体积。
+        for (const source of task.sources) delete source.content;
+        logEvent(task, "研究报告已生成", "已整理核心发现、限制与引用来源。");
+        task.status = "completed";
+        task.progress = 100;
+        break;
+      }
+      default:
+        throw new Error(`未知的研究阶段：${String(task.stage)}`);
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : "未知错误";
-    addEvent(taskId, "研究任务失败", message);
-    updateTask(taskId, { status: "failed", error: message });
+    logEvent(task, "研究任务失败", message);
+    task.status = "failed";
+    task.error = message;
   }
+  task.updated_at = new Date().toISOString();
+  return task;
+}
+
+function advanceStage(task: ResearchTask) {
+  const index = stageFlow.indexOf(task.stage);
+  if (index >= 0 && index < stageFlow.length - 1) task.stage = stageFlow[index + 1];
+}
+
+function logEvent(task: ResearchTask, message: string, detail = "") {
+  task.events = [
+    ...task.events,
+    { message, detail, timestamp: new Date().toISOString() },
+  ];
 }
 
 async function planResearch(query: string, depth: ResearchDepth) {
-  const count = depthLimits[depth];
+  const count = depthLimits[depth] ?? depthLimits.standard;
   const raw = await askDeepSeek(
     [
       { role: "system", content: "你是深度研究规划器。只返回合法 JSON。" },

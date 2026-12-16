@@ -22,16 +22,47 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 
-import { createResearch, getResearch, listResearch } from "@/lib/api";
+import { advanceResearch, createResearch } from "@/lib/api";
 import type { ResearchDepth, ResearchTask } from "@/types/research";
 import { BrandMark } from "./brand-mark";
 import { ProgressRing } from "./progress-ring";
 import { StageProgress } from "./stage-progress";
 
 const DEFAULT_QUERY = "研究生成式 AI 对软件工程岗位的影响";
+
+// 服务端无状态（适配 EdgeOne Pages），历史记录保存在浏览器本地。
+const HISTORY_KEY = "deepsift.tasks";
+const HISTORY_LIMIT = 10;
+
+function loadHistory(): ResearchTask[] {
+  try {
+    const raw = window.localStorage.getItem(HISTORY_KEY);
+    const parsed = raw ? (JSON.parse(raw) as ResearchTask[]) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveTaskToHistory(task: ResearchTask) {
+  try {
+    // 正文已在报告阶段清除，这里再去掉 snippet 以外的冗余，控制本地体积。
+    const slim: ResearchTask = {
+      ...task,
+      sources: task.sources.map(({ content: _content, ...rest }) => rest),
+    };
+    const next = [
+      slim,
+      ...loadHistory().filter((item) => item.id !== task.id),
+    ].slice(0, HISTORY_LIMIT);
+    window.localStorage.setItem(HISTORY_KEY, JSON.stringify(next));
+  } catch {
+    // 本地存储不可用或超额时忽略历史。
+  }
+}
 
 export function ResearchDashboard() {
   const [query, setQuery] = useState(DEFAULT_QUERY);
@@ -42,41 +73,60 @@ export function ResearchDashboard() {
   const [error, setError] = useState<string | null>(null);
   const [mobileNav, setMobileNav] = useState(false);
   const [showReport, setShowReport] = useState(false);
+  const [retryTick, setRetryTick] = useState(0);
+  const advancingRef = useRef<string | null>(null);
 
-  const refreshHistory = useCallback(async () => {
-    try {
-      setHistory(await listResearch());
-    } catch {
-      // API 暂不可用时保持首屏可用。
-    }
+  const refreshHistory = useCallback(() => {
+    setHistory(loadHistory());
   }, []);
 
   useEffect(() => {
-    void refreshHistory();
+    refreshHistory();
   }, [refreshHistory]);
 
+  // 无状态分步推进：每个 effect 周期调用一次 /api/research/step，
+  // 直到任务完成或失败，避免长连接与后台任务，适配 Serverless 函数超时。
   useEffect(() => {
     if (!task || task.status === "completed" || task.status === "failed") {
       return;
     }
 
-    const timer = window.setInterval(async () => {
+    const key = `${task.id}:${task.stage}:${task.status}`;
+    if (advancingRef.current === key) return;
+    advancingRef.current = key;
+
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
       try {
-        const nextTask = await getResearch(task.id);
+        const nextTask = await advanceResearch(task);
+        if (cancelled) return;
         setTask(nextTask);
-        if (nextTask.status === "completed") {
-          setShowReport(true);
-          void refreshHistory();
+        if (nextTask.status === "completed" || nextTask.status === "failed") {
+          saveTaskToHistory(nextTask);
+          refreshHistory();
+          if (nextTask.status === "completed") {
+            setShowReport(true);
+          } else {
+            setError(nextTask.error ?? "研究任务失败");
+          }
         }
       } catch (requestError) {
+        if (cancelled) return;
         setError(
-          requestError instanceof Error ? requestError.message : "无法刷新研究进度",
+          requestError instanceof Error ? requestError.message : "无法推进研究进度",
         );
+        advancingRef.current = null;
+        setRetryTick((value) => value + 1);
       }
-    }, 1800);
+    }, 1200);
 
-    return () => window.clearInterval(timer);
-  }, [task, refreshHistory]);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      // 重置守卫，避免 StrictMode 双挂载或重新打开同一任务时永久阻塞推进。
+      advancingRef.current = null;
+    };
+  }, [task, refreshHistory, retryTick]);
 
   async function startResearch() {
     if (query.trim().length < 3) {
@@ -89,8 +139,7 @@ export function ResearchDashboard() {
     setShowReport(false);
     try {
       const created = await createResearch(query.trim(), depth);
-      const nextTask = await getResearch(created.task_id);
-      setTask(nextTask);
+      setTask(created);
     } catch (requestError) {
       setError(
         requestError instanceof Error
@@ -102,16 +151,11 @@ export function ResearchDashboard() {
     }
   }
 
-  async function openTask(taskId: string) {
-    try {
-      const selected = await getResearch(taskId);
-      setTask(selected);
-      setQuery(selected.query);
-      setShowReport(selected.status === "completed");
-      setMobileNav(false);
-    } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "任务读取失败");
-    }
+  function openTask(selected: ResearchTask) {
+    setTask(selected);
+    setQuery(selected.query);
+    setShowReport(selected.status === "completed");
+    setMobileNav(false);
   }
 
   const outline = useMemo(
@@ -187,13 +231,17 @@ export function ResearchDashboard() {
                   className={`w-full rounded-xl px-3 py-3 text-left transition hover:bg-white/10 ${
                     task?.id === item.id ? "bg-indigo-500/15" : ""
                   }`}
-                  onClick={() => void openTask(item.id)}
+                  onClick={() => openTask(item)}
                 >
                   <p className="line-clamp-2 text-sm font-medium text-slate-200">
                     {item.query}
                   </p>
                   <p className="mt-1 text-xs text-slate-500">
-                    {item.status === "completed" ? "已完成" : `进行中 · ${item.progress}%`}
+                    {item.status === "completed"
+                      ? "已完成"
+                      : item.status === "failed"
+                        ? "研究失败"
+                        : `进行中 · ${item.progress}%`}
                   </p>
                 </button>
               ))
@@ -283,7 +331,9 @@ export function ResearchDashboard() {
                   <option value="deep">深入</option>
                 </select>
                 <button
-                  disabled={loading || task?.status === "running"}
+                  disabled={
+                    loading || task?.status === "running" || task?.status === "queued"
+                  }
                   onClick={() => void startResearch()}
                   className="flex h-10 items-center gap-2 rounded-lg bg-indigo-600 px-4 text-sm font-semibold text-white shadow-md shadow-indigo-200 transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
                 >

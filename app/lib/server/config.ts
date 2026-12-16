@@ -17,6 +17,8 @@ export const config = {
 
 export function assertServerConfig() {
   if (!config.deepseekApiKey || config.deepseekApiKey.includes("replace_with")) {
-    throw new Error("请在 .env.local 中配置有效的 DEEPSEEK_API_KEY");
+    throw new Error(
+      "请配置有效的 DEEPSEEK_API_KEY（本地开发写 .env.local；EdgeOne Pages 部署在控制台环境变量中配置）",
+    );
   }
 }

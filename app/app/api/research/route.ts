@@ -1,17 +1,10 @@
-import { after, NextResponse } from "next/server";
-import { runResearch } from "@/lib/server/research-agent";
-import { createTask, listTasks } from "@/lib/server/store";
+import { NextResponse } from "next/server";
 import type { ResearchDepth, ResearchTask } from "@/types/research";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 300;
 
 const depths = new Set<ResearchDepth>(["quick", "standard", "deep"]);
-
-export function GET() {
-  return NextResponse.json(listTasks());
-}
 
 export async function POST(request: Request) {
   const body = (await request.json().catch(() => null)) as {
@@ -39,7 +32,9 @@ export async function POST(request: Request) {
     stage: "planning",
     progress: 0,
     plan: [],
+    queries: [],
     sources: [],
+    evidence: null,
     events: [],
     report: null,
     error: null,
@@ -47,10 +42,6 @@ export async function POST(request: Request) {
     updated_at: now,
   };
 
-  createTask(task);
-  after(() => runResearch(task.id, query, depth));
-  return NextResponse.json(
-    { task_id: task.id, status: task.status },
-    { status: 202 },
-  );
+  // 无状态设计：直接返回完整任务，由客户端逐步调用 /api/research/step 推进。
+  return NextResponse.json(task);
 }
